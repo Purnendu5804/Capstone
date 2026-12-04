@@ -1,4 +1,4 @@
-.PHONY: install test lint
+.PHONY: install test lint run-example
 
 VENV ?= .venv
 
@@ -30,3 +30,6 @@ test:
 
 lint:
 	$(RUFF) check .
+
+run-example:
+	$(PYTHON) -m capstone run --config configs/example_synthetic.yaml --out results/example_synthetic/

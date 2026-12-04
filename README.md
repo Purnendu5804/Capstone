@@ -170,6 +170,87 @@ To maintain clean abstraction boundaries and deterministic benchmarking, the fol
 
 ---
 
+## Experiment Configuration, CLI, and Event Logs
+
+### 1. CLI Usage
+Run a configured pipeline experiment:
+```bash
+python -m capstone run --config configs/example_synthetic.yaml --out results/example_synthetic/
+# Or via Makefile:
+make run-example
+```
+This writes three artifacts to the output directory:
+- `run_log.csv`: Per-tile lifecycle event log (one row per tile, byte-identical for identical config + cost table).
+- `summary.json`: Aggregated outcome counts, total bytes sent, scorer costs, `config_hash`, `git_commit`, `library_versions`, and `seed`.
+- `config.yaml`: Exact copy of the run configuration.
+
+### 2. Config Schema (`src/capstone/config.py`)
+Configurations are validated `RunConfig` dataclasses loaded from YAML (see `configs/example_synthetic.yaml`):
+- `run_id` (`str`): Identifier for the run.
+- `seed` (`int`): Explicit RNG seed for reproducibility.
+- `tile_source`:
+  - `type`: `"folder"` or `"synthetic"`.
+  - `path` (`str | null`): Folder path when `type == "folder"`.
+  - `scene_id` (`str | null`): Selects a single `strip_id`, or `null` to run all scenes once each.
+  - Synthetic params: `num_tiles`, `height`, `width`, `band_names`, `strip_id`.
+- `scorer`: `{name: str, params: dict}` passed to `build_scorer`.
+- `queue_capacity_bytes` (`int`): Max priority queue size in bytes.
+- `input_buffer_bytes` (`int | null`): Max FIFO input buffer size while scorer is busy (`null` = unlimited).
+- `compute_speed_factor` (`float`): Simulated onboard seconds per measured scoring second.
+- `passes`: List of non-overlapping `{start_s, duration_s, bandwidth_bytes_per_s}`.
+- `costs` (`dict[str, float] | null`): Optional fixed cost table (`scorer_name -> seconds per tile`) applied as `cost_override`.
+- `reference_path` (`str | null`): Optional path to `ReferenceTable` CSV (`tile_id,is_valuable,label,confidence,heavy_time_s`).
+- `policy` (`str`, default `"scorer_order"`): One of `"scorer_order"`, `"p0"`, `"p1"`, `"p2"`, `"p3"`, `"oracle"`.
+- `compute_budget_s` (`float | null`): Total simulated CPU-seconds shared by scorer and heavy worker (`null` = unlimited).
+- `heavy_speed_factor` (`float`, default `1.0`): Simulated onboard seconds per heavy inference second.
+- `heavy_cost_s` (`float`, default `1.0`): Fixed heavy cost per tile when `heavy_time_s` is absent from the reference table.
+- `result_bytes` (`int`, default `256`): Size in bytes of compact `ResultItem` payloads.
+- `downlink_buffer_bytes` (`int | null`): Separate bounded downlink queue capacity in bytes (defaults to `queue_capacity_bytes`).
+- `skip_threshold` (`float`, default `0.0`): Minimum score required in `p2` to avoid skipping a tile.
+- `heavy_model` (`{name: str, params: dict} | null`): Heavy model configuration (defaults to `reference_lookup` if `reference_path` is set, else `mock_heavy`).
+
+### 3. Event Log Columns (`run_log.csv`)
+| Column | Description |
+|---|---|
+| `scene_id` | Parent strip/scene identifier (`tile.strip_id`). |
+| `tile_id` | Unique tile identifier. |
+| `policy` | Scheduling policy (`"scorer_order"`, `"p0"`, `"p1"`, `"p2"`, `"p3"`, or `"oracle"`). |
+| `budget_config` | Canonical JSON string of queue, buffer, compute, and pass parameters. |
+| `t_captured` | Capture timestamp in seconds. |
+| `t_scored` | Simulated scoring completion time in seconds (empty if not scored). |
+| `score` | Raw scorer output (empty if not scored). |
+| `scoring_cost_s` | Scoring cost in seconds (empty if not scored). |
+| `t_enqueued` | Queue admission time (empty if `rejected`, `skipped`, or `dropped_unscored`). |
+| `outcome` | One of `delivered`, `evicted`, `rejected`, `remaining`, `dropped_unscored`, `skipped`, `not_processed`. |
+| `t_arrived_ground` | Simulated ground arrival time `sent_at_s` (empty unless `delivered`). |
+| `bytes_sent` | Total bytes transmitted for this tile (`0` unless `delivered`). |
+| `is_valuable` | Ground truth `0`/`1` from `ReferenceTable` (empty if no reference). |
+| `processed` | Whether the heavy model processed this tile (`True`/`False`). |
+| `t_processed` | Simulated heavy processing completion time in seconds (empty if not processed). |
+| `heavy_cost_s` | Heavy model cost in seconds (empty if not processed). |
+| `result_sent_at` | Ground arrival time for the compact `ResultItem` (empty if not sent). |
+| `raw_sent_at` | Ground arrival time for the full `RAW` tile (empty if not sent). |
+| `is_valuable_flagged` | Heavy model's `is_valuable` decision (`True`/`False`, empty if not processed). |
+
+### 4. Policies, Payload Types, and Compute Budget Model
+- **Payload Types (`QueueItem`)**:
+  - `RAW` (`Tile`): Full uncompressed sensor tile (`H * W * C * 2` bytes).
+  - `RESULT` (`ResultItem`, default `256` bytes): Compact inference summary (`tile_id`, `is_valuable`, `confidence`). In `p1`, `p2`, and `p3`, `RESULT` items are always prioritized strictly above all `RAW` items; `RAW` tiles are only enqueued if the heavy model flags `is_valuable=True`, ordered by heavy `confidence` (highest first).
+- **Policies (`src/capstone/pipeline/policies.py`)**:
+  - `p0`: No scoring, no heavy processing; every tile is queued `RAW` in capture order.
+  - `p1`: No scoring; the heavy worker processes pending tiles in capture order until the compute budget runs out.
+  - `p2`: Scorer runs first; tiles scoring below `skip_threshold` are marked `skipped` and never processed or sent; the rest are processed by the heavy worker in capture order.
+  - `p3`: Scorer runs first; the heavy worker processes the highest-scored pending tile first.
+  - `oracle`: Zero-compute upper bound that queues exactly the tiles with `is_valuable=1` as `RAW` in capture order.
+- **Dual-Core Compute Budget**:
+  - The scorer runs on its own simulated core and the heavy worker runs on a second simulated core.
+  - Both share `compute_budget_s`: scaled scorer cost (`cost_seconds * compute_speed_factor`) is deducted as it accrues, and the heavy worker stops before starting any tile whose scaled cost (`heavy_cost_s * heavy_speed_factor`) exceeds the remaining budget. Unprocessed pending tiles are marked `not_processed`.
+  - Pending tiles wait in `queue_capacity_bytes`; downlink payloads (`RESULT` + flagged `RAW`) wait in a separate `downlink_buffer_bytes` queue.
+- **Replayed Heavy Inference (`ReferenceLookupModel`)**:
+  - Heavy model outputs (`label`, `confidence`, `is_valuable`, and optional `heavy_time_s`) come from a replayed `ReferenceTable` CSV rather than live neural network inference; real models can plug in later through `src/capstone/models/registry.py`.
+
+---
+
 ## Project Status
 
 ### Step 0: Scaffolding (Completed)
@@ -195,6 +276,18 @@ To maintain clean abstraction boundaries and deterministic benchmarking, the fol
 - `run_pipeline`: Discrete-event streaming pipeline orchestrator with single-core compute model (`compute_speed_factor`, bounded FIFO `input_buffer_bytes`, `cost_override`) returning `RunResult` with `remaining_tile_ids` and `dropped_unscored_tile_ids`.
 - Full test suite verifying capacity enforcement, heap size bounds, eviction fidelity, pass limits, conservation invariant, and end-to-end determinism.
 
-### Not Done / Next Steps (Step 4+)
+### Step 4: Configs, Reference Table, Per-Tile Event Log & CLI (Completed)
+- `RunConfig`: YAML-backed validated experiment configuration (`configs/example_synthetic.yaml`) with SHA-256 `config_hash()`.
+- `ReferenceTable`: Ground truth CSV loader (`tile_id`, `is_valuable`, optional `label`, `confidence`, `heavy_time_s`) with uniqueness and manifest cross-validation, aligned with `FolderTileSource`.
+- Per-tile lifecycle telemetry (`TileEvent`) and deterministic `run_log.csv` writer.
+- CLI (`python -m capstone run --config ... --out ...` and `make run-example`) emitting `run_log.csv`, `summary.json`, and `config.yaml`.
+
+### Step 5: Heavy Model Slot, Compute Budget & Policies (Completed)
+- Generalized `BoundedPriorityQueue` and `DownlinkSimulator` to operate on `QueueItem` (`Tile` as `"raw"`, `ResultItem` as `"result"`).
+- Added `src/capstone/models/` with `InferenceResult`, `HeavyModel` Protocol, `ReferenceLookupModel`, `MockHeavyModel`, and model registry.
+- Implemented dual-core compute budget simulation (`compute_budget_s`, `heavy_speed_factor`, `downlink_buffer_bytes`, `result_bytes`) and policies `p0`, `p1`, `p2`, `p3`, and `oracle` in `src/capstone/pipeline/policies.py`.
+- Extended `run_log.csv` and `summary.json` with heavy processing telemetry and `compute_used` breakdown.
+
+### Not Done / Next Steps (Step 6+)
 - Metrics evaluation (cumulative value downlinked, latency distributions, ground truth comparison).
-- Experiment configuration harness (YAML-driven configs) and Docker packaging.
+- Multi-run experiment sweeps and Docker packaging.

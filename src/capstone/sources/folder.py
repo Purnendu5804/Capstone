@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from capstone.contracts.types import Tile
+from capstone.reference import ReferenceTable
 
 
 def save_tiles_to_folder(
@@ -88,17 +89,24 @@ class FolderTileSource:
                 raise FileNotFoundError(f"Specified labels file not found: {labels_file}")
 
     def _load_labels(self, labels_file: Path) -> None:
-        """Load ground truth labels from CSV file."""
+        """Load ground truth labels from CSV file (supports value or ReferenceTable format)."""
         self._labels = {}
         with labels_file.open("r", encoding="utf-8") as f:
             reader = csv.DictReader(f)
-            required = {"tile_id", "value"}
-            if not reader.fieldnames or not required.issubset(set(reader.fieldnames)):
-                raise ValueError(
-                    f"Labels file must contain columns {required}, found: {reader.fieldnames}"
-                )
-            for row in reader:
-                self._labels[row["tile_id"].strip()] = float(row["value"])
+            fieldnames = set(reader.fieldnames or [])
+            if {"tile_id", "value"}.issubset(fieldnames):
+                for row in reader:
+                    self._labels[row["tile_id"].strip()] = float(row["value"])
+                return
+            if {"tile_id", "is_valuable"}.issubset(fieldnames):
+                ref_table = ReferenceTable.from_csv(labels_file)
+                for tid in ref_table:
+                    self._labels[tid] = float(ref_table.lookup(tid).is_valuable)
+                return
+            raise ValueError(
+                "Labels file must contain columns {'tile_id', 'value'} or "
+                f"{{'tile_id', 'is_valuable'}}, found: {reader.fieldnames}"
+            )
 
     def value(self, tile_id: str) -> float:
         """Return the ground truth value for tile_id (implements LabeledTileSource)."""

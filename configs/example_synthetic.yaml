@@ -1,0 +1,39 @@
+run_id: example_synthetic
+seed: 42
+
+tile_source:
+  type: synthetic
+  path: null
+  scene_id: null
+  num_tiles: 12
+  height: 64
+  width: 64
+  band_names:
+    - B02
+    - B03
+    - B04
+    - B08
+  strip_id: strip-001
+
+scorer:
+  name: s2
+  params:
+    mode: density
+    threshold: 0.02
+
+queue_capacity_bytes: 131072
+input_buffer_bytes: 65536
+compute_speed_factor: 1.0
+
+passes:
+  - start_s: 10.0
+    duration_s: 4.0
+    bandwidth_bytes_per_s: 32768.0
+  - start_s: 30.0
+    duration_s: 6.0
+    bandwidth_bytes_per_s: 32768.0
+
+costs:
+  s2: 0.5
+
+reference_path: null

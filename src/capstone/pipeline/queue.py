@@ -5,31 +5,48 @@ from __future__ import annotations
 import heapq
 from typing import NamedTuple
 
-from capstone.contracts.types import Tile
+from capstone.contracts.types import QueueItem, Tile
 
 # Choice: heapq with lazy deletion (from Python standard library, avoids external dependencies).
 
 
 class QueueEntry(NamedTuple):
-    """An entry stored in the priority queue containing a tile and its priority score."""
+    """An entry stored in the priority queue containing a QueueItem and its priority score."""
 
-    tile: Tile
+    item: QueueItem
     score: float
+
+    @property
+    def key(self) -> str:
+        """Unique QueueItem key."""
+        return self.item.key
 
     @property
     def tile_id(self) -> str:
         """Tile identifier."""
-        return self.tile.tile_id
+        return getattr(self.item, "tile_id", self.item.key)
+
+    @property
+    def tile(self) -> Tile:
+        """Return underlying Tile if item is a Tile, else raise TypeError."""
+        if not isinstance(self.item, Tile):
+            raise TypeError(f"QueueEntry item is {type(self.item).__name__}, not Tile")
+        return self.item
 
     @property
     def size_bytes(self) -> int:
         """Memory size in bytes."""
-        return self.tile.size_bytes
+        return self.item.size_bytes
 
     @property
     def timestamp(self) -> float:
         """Capture epoch timestamp."""
-        return self.tile.timestamp
+        return self.item.capture_timestamp
+
+    @property
+    def kind(self) -> str:
+        """Payload kind ('raw' or 'result')."""
+        return self.item.kind
 
 
 class PriorityKey:
@@ -126,17 +143,21 @@ class BoundedPriorityQueue:
         return len(self._entries)
 
     def tile_ids(self) -> list[str]:
-        """Return tile_ids of all tiles currently in the queue."""
+        """Return tile_ids of all items currently in the queue."""
         return [entry.tile_id for entry in self._entries.values()]
+
+    def entries(self) -> list[QueueEntry]:
+        """Return all active QueueEntry items currently in the queue."""
+        return list(self._entries.values())
 
     def _rebuild_heaps(self) -> None:
         """Rebuild both heaps from active entries to discard stale lazy-deleted items."""
         self._min_heap = [
-            (PriorityKey(e.score, e.tile.timestamp, e.tile.tile_id), eid)
+            (PriorityKey(e.score, e.timestamp, e.key), eid)
             for eid, e in self._entries.items()
         ]
         self._max_heap = [
-            (ReversePriorityKey(e.score, e.tile.timestamp, e.tile.tile_id), eid)
+            (ReversePriorityKey(e.score, e.timestamp, e.key), eid)
             for eid, e in self._entries.items()
         ]
         heapq.heapify(self._min_heap)
@@ -151,17 +172,17 @@ class BoundedPriorityQueue:
         if stale_min > threshold or stale_max > threshold:
             self._rebuild_heaps()
 
-    def _insert(self, tile: Tile, score: float) -> None:
+    def _insert(self, item: QueueItem, score: float) -> None:
         """Insert a new entry and push onto internal heaps."""
         self._entry_counter += 1
         entry_id = self._entry_counter
-        entry = QueueEntry(tile=tile, score=score)
+        entry = QueueEntry(item=item, score=score)
 
         self._entries[entry_id] = entry
         self._current_bytes += entry.size_bytes
 
-        min_k = PriorityKey(score, tile.timestamp, tile.tile_id)
-        max_k = ReversePriorityKey(score, tile.timestamp, tile.tile_id)
+        min_k = PriorityKey(score, item.capture_timestamp, item.key)
+        max_k = ReversePriorityKey(score, item.capture_timestamp, item.key)
 
         heapq.heappush(self._min_heap, (min_k, entry_id))
         heapq.heappush(self._max_heap, (max_k, entry_id))
@@ -214,26 +235,26 @@ class BoundedPriorityQueue:
         self._current_bytes -= entry.size_bytes
         return entry
 
-    def push(self, tile: Tile, score: float) -> list[str]:
-        """Push a tile with its priority score into the queue.
+    def push(self, item: QueueItem, score: float) -> list[str]:
+        """Push a QueueItem with its priority score into the queue.
 
         Returns:
-            list[str]: Evicted tile IDs if space was made, or [tile.tile_id] if rejected.
+            list[str]: Evicted item keys if space was made, or [item.key] if rejected.
         """
-        # If tile alone exceeds capacity, reject immediately
-        if tile.size_bytes > self._max_bytes:
+        # If item alone exceeds capacity, reject immediately
+        if item.size_bytes > self._max_bytes:
             self.rejected += 1
-            return [tile.tile_id]
+            return [item.key]
 
         # If it fits within current capacity, insert directly
-        if self._current_bytes + tile.size_bytes <= self._max_bytes:
-            self._insert(tile, score)
+        if self._current_bytes + item.size_bytes <= self._max_bytes:
+            self._insert(item, score)
             self.pushed += 1
             return []
 
         # Candidate needs space; check if candidate can evict lower-priority items
-        needed_bytes = (self._current_bytes + tile.size_bytes) - self._max_bytes
-        cand_key = PriorityKey(score, tile.timestamp, tile.tile_id)
+        needed_bytes = (self._current_bytes + item.size_bytes) - self._max_bytes
+        cand_key = PriorityKey(score, item.capture_timestamp, item.key)
 
         evicted_entries: list[QueueEntry] = []
         bytes_freed = 0
@@ -246,8 +267,8 @@ class BoundedPriorityQueue:
             _, low_entry = lowest
             low_key = PriorityKey(
                 low_entry.score,
-                low_entry.tile.timestamp,
-                low_entry.tile.tile_id,
+                low_entry.timestamp,
+                low_entry.key,
             )
 
             # If the lowest entry in the queue has equal or higher priority than candidate,
@@ -263,15 +284,15 @@ class BoundedPriorityQueue:
         if bytes_freed >= needed_bytes:
             # Successfully freed enough space: candidate is accepted
             self.evicted += len(evicted_entries)
-            self._insert(tile, score)
+            self._insert(item, score)
             self.pushed += 1
             self._maybe_rebuild_heaps()
-            return [e.tile_id for e in evicted_entries]
+            return [e.key for e in evicted_entries]
 
         # Could not free enough space: restore all popped items and reject candidate
         for e in evicted_entries:
-            self._insert(e.tile, e.score)
+            self._insert(e.item, e.score)
 
         self.rejected += 1
         self._maybe_rebuild_heaps()
-        return [tile.tile_id]
+        return [item.key]

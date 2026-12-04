@@ -40,12 +40,15 @@ class Pass:
 
 @dataclass(frozen=True)
 class DeliveredTile:
-    """Represents a tile successfully downlinked to ground."""
+    """Represents a payload (raw tile or compact result) successfully downlinked to ground."""
 
     tile_id: str
     score: float
     sent_at_s: float
     delay_s_since_capture: float
+    kind: str = "raw"
+    key: str | None = None
+    size_bytes: int = 0
 
     def __post_init__(self) -> None:
         if not self.tile_id.strip():
@@ -54,6 +57,8 @@ class DeliveredTile:
             raise ValueError(
                 f"delay_s_since_capture cannot be negative, got {self.delay_s_since_capture}"
             )
+        if self.kind not in ("raw", "result"):
+            raise ValueError(f"kind must be 'raw' or 'result', got {self.kind!r}")
 
 
 class DownlinkSimulator:
@@ -113,13 +118,16 @@ class DownlinkSimulator:
                         max(p.start_s, now_s)
                         + self._bytes_sent[idx] / p.bandwidth_bytes_per_s
                     )
-                    delay = max(0.0, sent_at_s - popped.tile.timestamp)
+                    delay = max(0.0, sent_at_s - popped.timestamp)
                     delivered.append(
                         DeliveredTile(
-                            tile_id=popped.tile.tile_id,
+                            tile_id=popped.tile_id,
                             score=popped.score,
                             sent_at_s=sent_at_s,
                             delay_s_since_capture=delay,
+                            kind=popped.kind,
+                            key=popped.key,
+                            size_bytes=popped.size_bytes,
                         )
                     )
                 else:

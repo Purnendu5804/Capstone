@@ -81,6 +81,21 @@ class Tile:
         """Return raw memory size in bytes of the pixel buffer."""
         return int(self.pixels.nbytes)
 
+    @property
+    def key(self) -> str:
+        """Unique queue item key for raw tiles."""
+        return self.tile_id
+
+    @property
+    def capture_timestamp(self) -> float:
+        """Capture timestamp in seconds (QueueItem protocol)."""
+        return self.timestamp
+
+    @property
+    def kind(self) -> str:
+        """Payload kind identifier ('raw')."""
+        return "raw"
+
     def __eq__(self, other: object) -> bool:
         """Element-wise equality safe for numpy pixel arrays."""
         if not isinstance(other, Tile):
@@ -129,6 +144,64 @@ class ScoreResult:
             raise ValueError(
                 f"cost_seconds must be a non-negative float, got {self.cost_seconds!r}"
             )
+
+
+@runtime_checkable
+class QueueItem(Protocol):
+    """Protocol for items stored in BoundedPriorityQueue and DownlinkSimulator."""
+
+    @property
+    def key(self) -> str:
+        """Unique identifier for this queued payload."""
+        ...
+
+    @property
+    def size_bytes(self) -> int:
+        """Payload size in bytes."""
+        ...
+
+    @property
+    def capture_timestamp(self) -> float:
+        """Original tile capture timestamp in seconds."""
+        ...
+
+    @property
+    def kind(self) -> str:
+        """Payload kind ('raw' or 'result')."""
+        ...
+
+
+@dataclass(frozen=True)
+class ResultItem:
+    """Compact inference result payload queued for high-priority downlink."""
+
+    tile_id: str
+    size_bytes: int
+    is_valuable: bool
+    confidence: float
+    capture_timestamp: float = 0.0
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.tile_id, str) or not self.tile_id.strip():
+            raise ValueError(f"tile_id must be a non-empty string, got {self.tile_id!r}")
+        if not isinstance(self.size_bytes, int) or self.size_bytes <= 0:
+            raise ValueError(f"size_bytes must be a positive int, got {self.size_bytes!r}")
+        if not (0.0 <= self.confidence <= 1.0):
+            raise ValueError(f"confidence must be in [0.0, 1.0], got {self.confidence!r}")
+        if self.capture_timestamp < 0.0:
+            raise ValueError(
+                f"capture_timestamp must be non-negative, got {self.capture_timestamp!r}"
+            )
+
+    @property
+    def key(self) -> str:
+        """Unique queue item key for result payloads."""
+        return f"result:{self.tile_id}"
+
+    @property
+    def kind(self) -> str:
+        """Payload kind identifier ('result')."""
+        return "result"
 
 
 @runtime_checkable
