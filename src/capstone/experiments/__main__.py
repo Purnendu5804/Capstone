@@ -5,7 +5,11 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from capstone.experiments.data import build_synthetic_dataset, load_folder_dataset
+from capstone.experiments.data import (
+    build_synthetic_dataset,
+    load_folder_dataset,
+    load_sentinel2_dataset,
+)
 from capstone.experiments.plots import plot_e2e4_sweeps, plot_e3_main
 from capstone.experiments.suite import (
     E1_COLUMNS,
@@ -28,11 +32,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--source",
-        choices=("synthetic", "folder"),
+        choices=("synthetic", "folder", "sentinel2"),
         default="synthetic",
         help="Tile dataset source (default: synthetic).",
     )
-    parser.add_argument("--tiles-dir", type=str, default=None, help="Folder dataset directory.")
+    parser.add_argument("--tiles-dir", type=str, default=None, help="Folder or Sentinel-2 dataset directory.")
     parser.add_argument("--reference", type=str, default=None, help="Reference labels CSV path.")
     parser.add_argument("--out", type=str, default="results", help="Output directory (default: results).")
     parser.add_argument("--num-scenes", type=int, default=5, help="Synthetic scenes (default: 5).")
@@ -51,6 +55,14 @@ def main(argv: list[str] | None = None) -> int:
         if not args.tiles_dir or not args.reference:
             parser.error("--tiles-dir and --reference are required when --source folder")
         dataset = load_folder_dataset(args.tiles_dir, args.reference)
+    elif args.source == "sentinel2":
+        if not args.tiles_dir or not args.reference:
+            parser.error("--tiles-dir and --reference are required when --source sentinel2")
+        dataset = load_sentinel2_dataset(
+            args.tiles_dir,
+            args.reference,
+            tile_size=args.tile_size,
+        )
     else:
         dataset = build_synthetic_dataset(
             num_scenes=args.num_scenes,
@@ -88,6 +100,8 @@ def main(argv: list[str] | None = None) -> int:
         seed=args.seed,
         warmup=min(2, args.warmup),
         repeats=min(3, args.repeats),
+        sentinel2_dir=args.tiles_dir if args.source == "sentinel2" else None,
+        reference_path=args.reference if args.source == "sentinel2" else None,
     )
     e4_path = write_csv(out_dir / "e4_table.csv", e4_rows, E4_COLUMNS)
     print(f"Saved {e4_path}")

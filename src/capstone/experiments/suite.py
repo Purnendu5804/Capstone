@@ -252,9 +252,12 @@ def _run_policy_across_scenes(
                 kwargs: dict[str, Any] = {"seed": seed} if scorer_name == "random" else {}
                 scorer = build_scorer(scorer_name, **kwargs)
 
+        scorer_cost_per_tile = 0.002 if scorer is not None else 0.0
         budget_s: float | None = None
         if compute_budget_fraction is not None:
-            budget_s = len(scene_tiles) * heavy_cost_s * compute_budget_fraction
+            # Give the heavy model the full budget_s without losing a tile to scorer overhead
+            heavy_budget_s = len(scene_tiles) * heavy_cost_s * compute_budget_fraction
+            budget_s = heavy_budget_s + len(scene_tiles) * scorer_cost_per_tile
 
         res = run_policy_pipeline(
             source=ListTileSource(scene_tiles),
@@ -268,8 +271,9 @@ def _run_policy_across_scenes(
             heavy_cost_override=_heavy_cost,
             reference=dataset.reference,
             skip_threshold=skip_threshold,
-            # Use small deterministic scorer cost so scoring never starves the heavy budget sweep
-            cost_override=(lambda _t: 0.002) if scorer is not None else None,
+            cost_override=(
+                (lambda _t, c=scorer_cost_per_tile: c) if scorer is not None else None
+            ),
         )
         all_events.extend(res.tile_events)
         total_scorer_s += res.scorer_compute_used_s
@@ -386,17 +390,60 @@ def run_e4(
     warmup: int = 2,
     repeats: int = 3,
     n_splits: int = 4,
+    sentinel2_dir: Path | str | None = None,
+    reference_path: Path | str | None = None,
 ) -> list[dict[str, Any]]:
     """E4: Ablations across scorers (S1, S2, S2-mean-gradient, S3) and tile sizes (128, 256, 512)."""
+    from capstone.experiments.data import load_sentinel2_dataset
+
     rows: list[dict[str, Any]] = []
     for size in tile_sizes:
-        ds = build_synthetic_dataset(
-            num_scenes=num_scenes,
-            tiles_per_scene=tiles_per_scene,
-            height=size,
-            width=size,
-            seed=seed,
-        )
+        if sentinel2_dir is not None and reference_path is not None:
+            if size == 256:
+                ds = load_sentinel2_dataset(sentinel2_dir, reference_path, tile_size=size)
+            else:
+                # Re-tile real scenes at the ablation size and inherit parent tile labels by center
+                from capstone.reference import ReferenceEntry, ReferenceTable
+                from capstone.sources.sentinel2 import Sentinel2WindowedSource
+
+                ref = ReferenceTable.from_csv(reference_path)
+                root = Path(sentinel2_dir)
+                s_dirs = sorted(p for p in root.iterdir() if p.is_dir() and (p / "B02.tif").is_file())
+                all_t: list[Tile] = []
+                sc_map: dict[str, list[Tile]] = {}
+                lbl_map: dict[str, int] = {}
+                ref_entries: dict[str, ReferenceEntry] = {}
+                for sd in s_dirs:
+                    src = Sentinel2WindowedSource(scene_dir=sd, tile_size=size)
+                    st: list[Tile] = []
+                    for t in src.tiles():
+                        # Map center pixel back to 256x256 reference grid
+                        pr = (t.row * size + size // 2) // 256
+                        pc = (t.col * size + size // 2) // 256
+                        parent_id = f"{sd.name}_r{pr:03d}_c{pc:03d}"
+                        if parent_id not in ref:
+                            continue
+                        is_v = int(ref.lookup(parent_id).is_valuable)
+                        st.append(t)
+                        lbl_map[t.tile_id] = is_v
+                        ref_entries[t.tile_id] = ReferenceEntry(tile_id=t.tile_id, is_valuable=is_v)
+                    if st:
+                        sc_map[sd.name] = st
+                        all_t.extend(st)
+                ds = ExperimentDataset(
+                    tiles=all_t,
+                    scenes=sc_map,
+                    labels_by_id=lbl_map,
+                    reference=ReferenceTable(ref_entries),
+                )
+        else:
+            ds = build_synthetic_dataset(
+                num_scenes=num_scenes,
+                tiles_per_scene=tiles_per_scene,
+                height=size,
+                width=size,
+                seed=seed,
+            )
         for s_name in scorers:
             res = _evaluate_scorer_on_dataset(
                 scorer_name=s_name,

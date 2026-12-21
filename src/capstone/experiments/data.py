@@ -122,3 +122,56 @@ def load_folder_dataset(
         labels_by_id=labels_by_id,
         reference=reference,
     )
+
+
+def load_sentinel2_dataset(
+    data_dir: Path | str,
+    reference_path: Path | str,
+    tile_size: int = 256,
+    overlap: int = 0,
+    max_nodata_fraction: float = 0.10,
+) -> ExperimentDataset:
+    """Load real Sentinel-2 scenes using windowed streaming and a reference CSV."""
+    from capstone.sources.sentinel2 import Sentinel2WindowedSource
+
+    root = Path(data_dir)
+    reference = ReferenceTable.from_csv(reference_path)
+
+    scene_dirs = sorted(
+        p for p in root.iterdir() if p.is_dir() and (p / "B02.tif").is_file()
+    )
+    if not scene_dirs:
+        raise ValueError(f"No Sentinel-2 scene directories found in {root}")
+
+    all_tiles: list[Tile] = []
+    scenes: dict[str, list[Tile]] = {}
+    labels_by_id: dict[str, int] = {}
+
+    for s_dir in scene_dirs:
+        source = Sentinel2WindowedSource(
+            scene_dir=s_dir,
+            tile_size=tile_size,
+            overlap=overlap,
+            max_nodata_fraction=max_nodata_fraction,
+        )
+        scene_tiles: list[Tile] = []
+        for tile in source.tiles():
+            if tile.tile_id not in reference:
+                continue
+            scene_tiles.append(tile)
+            labels_by_id[tile.tile_id] = int(reference.lookup(tile.tile_id).is_valuable)
+        if scene_tiles:
+            scenes[s_dir.name] = scene_tiles
+            all_tiles.extend(scene_tiles)
+
+    if not all_tiles:
+        raise ValueError(
+            f"No tiles matched between {root} and reference CSV {reference_path}"
+        )
+
+    return ExperimentDataset(
+        tiles=all_tiles,
+        scenes=scenes,
+        labels_by_id=labels_by_id,
+        reference=reference,
+    )

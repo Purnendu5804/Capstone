@@ -6,6 +6,7 @@ from collections.abc import Callable
 from typing import Any
 
 from capstone.models.base import HeavyModel
+from capstone.models.eurosat import EuroSATHeavyModel
 from capstone.models.mock import MockHeavyModel
 from capstone.models.reference_model import ReferenceLookupModel
 
@@ -14,6 +15,7 @@ HeavyModelFactory = Callable[..., HeavyModel]
 _CANONICAL_MODELS: dict[str, HeavyModelFactory] = {
     "reference_lookup": ReferenceLookupModel,
     "mock_heavy": MockHeavyModel,
+    "eurosat": EuroSATHeavyModel,
 }
 
 

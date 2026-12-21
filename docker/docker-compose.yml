@@ -1,0 +1,13 @@
+services:
+  onboard:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    cpus: 2.0
+    mem_limit: 2g
+    environment:
+      - MPLCONFIGDIR=/tmp/matplotlib
+    volumes:
+      - ../data:/app/data:ro
+      - ../results:/app/results
+    command: ["python", "-m", "capstone.experiments.e5_memory"]

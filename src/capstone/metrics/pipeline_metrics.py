@@ -10,8 +10,6 @@ import numpy as np
 
 from capstone.pipeline.runner import TileEvent
 
-BYTES_PER_MIB = 1_048_576.0
-
 
 @dataclass(frozen=True)
 class PipelineMetrics:
@@ -116,6 +114,7 @@ def compute_pipeline_metrics(
 
     valuable_arrivals: list[float] = []
     bytes_downlinked = 0
+    valuable_bytes_downlinked = 0
 
     for ev in tile_events:
         bytes_downlinked += int(ev.bytes_sent)
@@ -126,6 +125,7 @@ def compute_pipeline_metrics(
             continue
         if deadline_s is None or t_arr <= deadline_s:
             valuable_arrivals.append(float(t_arr))
+            valuable_bytes_downlinked += int(ev.bytes_sent)
 
     valuable_arrivals.sort()
     delivered_v = len(valuable_arrivals)
@@ -138,8 +138,11 @@ def compute_pipeline_metrics(
         if delivered_v >= needed:
             time_to_target = float(valuable_arrivals[needed - 1])
 
-    bytes_mib = bytes_downlinked / BYTES_PER_MIB
-    value_density = float(delivered_v / bytes_mib) if bytes_mib > 0.0 else 0.0
+    value_density = (
+        float(valuable_bytes_downlinked / bytes_downlinked)
+        if bytes_downlinked > 0
+        else 0.0
+    )
 
     onboard_compute_s = float(scorer_compute_used_s + heavy_compute_used_s)
 
