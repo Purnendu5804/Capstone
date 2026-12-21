@@ -11,6 +11,7 @@ requires-python = ">=3.11"
 dependencies = [
     "numpy",
     "scikit-image",
+    "scikit-learn",
     "pyyaml",
     "matplotlib",
 ]

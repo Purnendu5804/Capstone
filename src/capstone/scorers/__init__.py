@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any
 from capstone.scorers.base import Scorer, timed_score
 from capstone.scorers.baselines import FifoScorer, RandomScorer
 from capstone.scorers.edge import S2EdgeScorer
+from capstone.scorers.ml import S3MLScorer
 from capstone.scorers.registry import build_scorer, list_scorers, register_scorer
 from capstone.scorers.variance import S1VarianceScorer
 
@@ -16,6 +17,7 @@ __all__ = [
     "RandomScorer",
     "S1VarianceScorer",
     "S2EdgeScorer",
+    "S3MLScorer",
     "Scorer",
     "benchmark_scorer",
     "build_scorer",

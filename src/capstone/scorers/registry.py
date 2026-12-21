@@ -8,6 +8,7 @@ from typing import Any
 from capstone.scorers.base import Scorer
 from capstone.scorers.baselines import FifoScorer, RandomScorer
 from capstone.scorers.edge import S2EdgeScorer
+from capstone.scorers.ml import S3MLScorer
 from capstone.scorers.variance import S1VarianceScorer
 
 ScorerFactory = Callable[..., Scorer]
@@ -16,6 +17,7 @@ _CANONICAL_SCORERS: dict[str, ScorerFactory] = {
     "s1": S1VarianceScorer,
     "s2": S2EdgeScorer,
     "s2_mean": lambda **kwargs: S2EdgeScorer(mode="mean_magnitude", **kwargs),
+    "s3": S3MLScorer,
     "random": RandomScorer,
     "fifo": FifoScorer,
 }
@@ -27,6 +29,8 @@ _SCORER_ALIASES: dict[str, str] = {
     "edge": "s2",
     "sobel": "s2",
     "s2_magnitude": "s2_mean",
+    "s3_ml": "s3",
+    "ml": "s3",
 }
 
 

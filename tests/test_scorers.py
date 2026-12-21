@@ -253,7 +253,7 @@ class TestRegistry:
 
     def test_list_scorers_returns_only_canonical_names(self) -> None:
         canonical = list_scorers()
-        expected = ["fifo", "random", "s1", "s2", "s2_mean"]
+        expected = ["fifo", "random", "s1", "s2", "s2_mean", "s3"]
         assert canonical == expected
 
     def test_build_builtin_scorers(self) -> None:
